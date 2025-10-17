@@ -63,7 +63,7 @@ class OpenSearchChunkAnalyzer:
             "size": scroll_size,
             "query": {"match_all": {}},
             "_source": ["content", "title", "file_name", "chunk_id", "metadata", 
-                       "document_type", "has_images"]
+                       "document_type", "has_images", "s3_bucket", "s3_key"]
         }
         
         try:
@@ -117,12 +117,19 @@ class OpenSearchChunkAnalyzer:
         document_types = defaultdict(int)
         chunks_with_images = 0
         
+        # S3 and folder analysis structures
+        s3_stats = defaultdict(lambda: {'tokens': [], 'chars': [], 'files': set(), 'chunks': 0})
+        folder_stats = defaultdict(lambda: {'tokens': [], 'chars': [], 'files': set(), 'chunks': 0})
+        detailed_chunks = []
+        
         for chunk in chunks:
             source = chunk.get('_source', {})
             content = source.get('content', '')
             file_name = source.get('file_name', 'unknown')
             doc_type = source.get('document_type', 'unknown')
             has_images = source.get('has_images', False)
+            s3_bucket = source.get('s3_bucket', 'unknown')
+            s3_key = source.get('s3_key', '')
             
             # Calculate tokens and characters
             tokens = self._estimate_tokens(content)
@@ -135,16 +142,51 @@ class OpenSearchChunkAnalyzer:
             
             if has_images:
                 chunks_with_images += 1
+            
+            # S3 bucket analysis
+            s3_stats[s3_bucket]['tokens'].append(tokens)
+            s3_stats[s3_bucket]['chars'].append(chars)
+            s3_stats[s3_bucket]['files'].add(file_name)
+            s3_stats[s3_bucket]['chunks'] += 1
+            
+            # Folder analysis (extract folder from s3_key)
+            folder_path = self._extract_folder_path(s3_key)
+            folder_key = f"{s3_bucket}/{folder_path}" if folder_path else s3_bucket
+            folder_stats[folder_key]['tokens'].append(tokens)
+            folder_stats[folder_key]['chars'].append(chars)
+            folder_stats[folder_key]['files'].add(file_name)
+            folder_stats[folder_key]['chunks'] += 1
+            
+            # Store detailed chunk info
+            detailed_chunks.append({
+                'file_name': file_name,
+                'chunk_id': source.get('chunk_id', ''),
+                'tokens': tokens,
+                'chars': chars,
+                's3_bucket': s3_bucket,
+                's3_key': s3_key,
+                'folder_path': folder_path,
+                'document_type': doc_type,
+                'has_images': has_images,
+                'title': source.get('title', ''),
+                'content_preview': content[:200] + '...' if len(content) > 200 else content
+            })
         
         # Calculate statistics
         stats = {
-            "total_chunks": len(chunks),
-            "token_statistics": self._calculate_statistics(token_counts, "tokens"),
-            "character_statistics": self._calculate_statistics(char_counts, "characters"),
+            "general_statistics": {
+                "total_chunks": len(chunks),
+                "total_files": len(file_stats),
+                "token_statistics": self._calculate_statistics(token_counts, "tokens"),
+                "character_statistics": self._calculate_statistics(char_counts, "characters"),
+                "chunks_with_images": chunks_with_images,
+                "image_percentage": round((chunks_with_images / len(chunks)) * 100, 2)
+            },
+            "s3_breakdown": self._analyze_s3_breakdown(s3_stats),
+            "folder_breakdown": self._analyze_folder_breakdown(folder_stats),
             "file_statistics": self._analyze_file_stats(file_stats),
             "document_type_distribution": dict(document_types),
-            "chunks_with_images": chunks_with_images,
-            "image_percentage": round((chunks_with_images / len(chunks)) * 100, 2),
+            "detailed_chunks": detailed_chunks,
             "analysis_timestamp": datetime.now().isoformat()
         }
         
@@ -230,18 +272,78 @@ class OpenSearchChunkAnalyzer:
         
         return distribution
     
+    def _extract_folder_path(self, s3_key: str) -> str:
+        """Extract folder path from S3 key."""
+        if not s3_key:
+            return ""
+        
+        # Remove filename to get folder path
+        parts = s3_key.split('/')
+        if len(parts) > 1:
+            return '/'.join(parts[:-1])
+        return ""
+    
+    def _analyze_s3_breakdown(self, s3_stats: Dict) -> Dict[str, Any]:
+        """Analyze statistics breakdown by S3 bucket."""
+        s3_analysis = {}
+        
+        for bucket, data in s3_stats.items():
+            if data['tokens']:
+                s3_analysis[bucket] = {
+                    "chunk_count": data['chunks'],
+                    "file_count": len(data['files']),
+                    "token_statistics": self._calculate_statistics(data['tokens'], "tokens"),
+                    "character_statistics": self._calculate_statistics(data['chars'], "characters"),
+                    "files": sorted(list(data['files']))
+                }
+        
+        # Sort by chunk count descending
+        sorted_s3 = sorted(s3_analysis.items(), 
+                          key=lambda x: x[1]['chunk_count'], 
+                          reverse=True)
+        
+        return dict(sorted_s3)
+    
+    def _analyze_folder_breakdown(self, folder_stats: Dict) -> Dict[str, Any]:
+        """Analyze statistics breakdown by folder."""
+        folder_analysis = {}
+        
+        for folder, data in folder_stats.items():
+            if data['tokens']:
+                folder_analysis[folder] = {
+                    "chunk_count": data['chunks'],
+                    "file_count": len(data['files']),
+                    "token_statistics": self._calculate_statistics(data['tokens'], "tokens"),
+                    "character_statistics": self._calculate_statistics(data['chars'], "characters"),
+                    "files": sorted(list(data['files']))
+                }
+        
+        # Sort by chunk count descending
+        sorted_folders = sorted(folder_analysis.items(), 
+                               key=lambda x: x[1]['chunk_count'], 
+                               reverse=True)
+        
+        return dict(sorted_folders)
+    
     def _analyze_file_stats(self, file_stats: Dict[str, List[int]]) -> Dict[str, Any]:
         """Analyze statistics per file."""
         file_analysis = {}
         
         for file_name, tokens_list in file_stats.items():
             if tokens_list:
+                chars_list = [t * 4 for t in tokens_list]  # Approximate chars from tokens
                 file_analysis[file_name] = {
                     "chunk_count": len(tokens_list),
                     "total_tokens": sum(tokens_list),
+                    "total_chars": sum(chars_list),
                     "avg_tokens_per_chunk": round(statistics.mean(tokens_list), 2),
+                    "avg_chars_per_chunk": round(statistics.mean(chars_list), 2),
                     "min_tokens": min(tokens_list),
-                    "max_tokens": max(tokens_list)
+                    "max_tokens": max(tokens_list),
+                    "min_chars": min(chars_list),
+                    "max_chars": max(chars_list),
+                    "p80_tokens": self._percentile(sorted(tokens_list), 80),
+                    "p80_chars": self._percentile(sorted(chars_list), 80)
                 }
         
         # Sort by total tokens descending
@@ -250,7 +352,7 @@ class OpenSearchChunkAnalyzer:
                             reverse=True)
         
         return {
-            "per_file": dict(sorted_files[:20]),  # Top 20 files
+            "per_file": dict(sorted_files),
             "total_files": len(file_stats),
             "files_with_most_chunks": sorted(file_stats.items(), 
                                            key=lambda x: len(x[1]), 
@@ -341,7 +443,7 @@ class OpenSearchChunkAnalyzer:
     
     def generate_report(self, output_file: Optional[str] = None) -> Dict[str, Any]:
         """Generate comprehensive chunk analysis report."""
-        print("🚀 Starting OpenSearch Chunk Analysis...")
+        print("🚀 Starting OpenSearch Deep Chunk Analysis...")
         print(f"📋 Index: {self.index_name}")
         print(f"🔧 Config: {self.config_path}")
         print("-" * 60)
@@ -369,57 +471,171 @@ class OpenSearchChunkAnalyzer:
                 "index_name": self.index_name,
                 "config_file": self.config_path,
                 "analysis_timestamp": datetime.now().isoformat(),
-                "analyzer_version": "1.0.0"
+                "analyzer_version": "2.0.0"
             },
             "statistics": stats
         }
         
-        # Save to file if specified
+        # Save main report
         if output_file:
             self._save_report(report, output_file)
+        
+        # Generate detailed files
+        self._generate_detailed_files(stats, output_file)
         
         # Print summary
         self._print_summary(stats)
         
         return report
     
+    def _generate_detailed_files(self, stats: Dict[str, Any], base_output_file: Optional[str]):
+        """Generate detailed analysis files."""
+        if not base_output_file:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            base_name = f"opensearch_analysis_{timestamp}"
+        else:
+            base_name = base_output_file.replace('.json', '')
+        
+        # Generate S3 breakdown file
+        s3_breakdown = stats.get('s3_breakdown', {})
+        if s3_breakdown:
+            s3_file = f"{base_name}_s3_breakdown.json"
+            self._save_json_file(s3_breakdown, s3_file, "S3 Breakdown")
+        
+        # Generate folder breakdown file
+        folder_breakdown = stats.get('folder_breakdown', {})
+        if folder_breakdown:
+            folder_file = f"{base_name}_folder_breakdown.json"
+            self._save_json_file(folder_breakdown, folder_file, "Folder Breakdown")
+        
+        # Generate detailed chunks file
+        detailed_chunks = stats.get('detailed_chunks', [])
+        if detailed_chunks:
+            chunks_file = f"{base_name}_detailed_chunks.json"
+            self._save_json_file(detailed_chunks, chunks_file, "Detailed Chunks")
+        
+        # Generate file statistics file
+        file_stats = stats.get('file_statistics', {})
+        if file_stats:
+            files_file = f"{base_name}_file_statistics.json"
+            self._save_json_file(file_stats, files_file, "File Statistics")
+        
+        # Generate CSV summary for easy analysis
+        self._generate_csv_summary(stats, f"{base_name}_summary.csv")
+    
+    def _save_json_file(self, data: Any, filename: str, description: str):
+        """Save data to JSON file."""
+        try:
+            with open(filename, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            print(f"💾 {description} saved to: {filename}")
+        except Exception as e:
+            print(f"❌ Error saving {description}: {e}")
+    
+    def _generate_csv_summary(self, stats: Dict[str, Any], filename: str):
+        """Generate CSV summary for easy analysis."""
+        try:
+            import csv
+            
+            with open(filename, 'w', newline='', encoding='utf-8') as csvfile:
+                writer = csv.writer(csvfile)
+                
+                # General statistics
+                writer.writerow(['GENERAL STATISTICS'])
+                writer.writerow(['Metric', 'Value'])
+                
+                general = stats.get('general_statistics', {})
+                writer.writerow(['Total Chunks', general.get('total_chunks', 0)])
+                writer.writerow(['Total Files', general.get('total_files', 0)])
+                
+                token_stats = general.get('token_statistics', {})
+                if token_stats:
+                    writer.writerow(['Min Tokens', token_stats.get('min', 0)])
+                    writer.writerow(['Max Tokens', token_stats.get('max', 0)])
+                    writer.writerow(['Mean Tokens', token_stats.get('mean', 0)])
+                    writer.writerow(['P80 Tokens', token_stats.get('percentiles', {}).get('p80', 0)])
+                
+                char_stats = general.get('character_statistics', {})
+                if char_stats:
+                    writer.writerow(['Min Characters', char_stats.get('min', 0)])
+                    writer.writerow(['Max Characters', char_stats.get('max', 0)])
+                    writer.writerow(['Mean Characters', char_stats.get('mean', 0)])
+                    writer.writerow(['P80 Characters', char_stats.get('percentiles', {}).get('p80', 0)])
+                
+                writer.writerow([])
+                
+                # S3 breakdown
+                writer.writerow(['S3 BREAKDOWN'])
+                writer.writerow(['S3 Bucket', 'Chunks', 'Files', 'Mean Tokens', 'Mean Characters'])
+                
+                s3_breakdown = stats.get('s3_breakdown', {})
+                for bucket, data in s3_breakdown.items():
+                    token_mean = data.get('token_statistics', {}).get('mean', 0)
+                    char_mean = data.get('character_statistics', {}).get('mean', 0)
+                    writer.writerow([bucket, data.get('chunk_count', 0), 
+                                   data.get('file_count', 0), token_mean, char_mean])
+                
+                writer.writerow([])
+                
+                # Top folders
+                writer.writerow(['TOP FOLDERS'])
+                writer.writerow(['Folder', 'Chunks', 'Files', 'Mean Tokens', 'Mean Characters'])
+                
+                folder_breakdown = stats.get('folder_breakdown', {})
+                sorted_folders = sorted(folder_breakdown.items(), 
+                                      key=lambda x: x[1].get('chunk_count', 0), 
+                                      reverse=True)[:10]
+                
+                for folder, data in sorted_folders:
+                    token_mean = data.get('token_statistics', {}).get('mean', 0)
+                    char_mean = data.get('character_statistics', {}).get('mean', 0)
+                    writer.writerow([folder, data.get('chunk_count', 0), 
+                                   data.get('file_count', 0), token_mean, char_mean])
+            
+            print(f"📊 CSV Summary saved to: {filename}")
+            
+        except Exception as e:
+            print(f"❌ Error generating CSV summary: {e}")
+    
     def _save_report(self, report: Dict[str, Any], output_file: str):
         """Save report to JSON file."""
         try:
             with open(output_file, 'w', encoding='utf-8') as f:
                 json.dump(report, f, indent=2, ensure_ascii=False)
-            print(f"💾 Report saved to: {output_file}")
+            print(f"💾 Main Report saved to: {output_file}")
         except Exception as e:
             print(f"❌ Error saving report: {e}")
     
     def _print_summary(self, stats: Dict[str, Any]):
         """Print summary of analysis results."""
-        print("\n" + "=" * 60)
-        print("📊 OPENSEARCH CHUNK ANALYSIS SUMMARY")
-        print("=" * 60)
+        print("\n" + "=" * 70)
+        print("📊 OPENSEARCH DEEP CHUNK ANALYSIS SUMMARY")
+        print("=" * 70)
         
-        # Basic stats
-        print(f"📄 Total Chunks: {stats.get('total_chunks', 0):,}")
+        # General statistics
+        general = stats.get('general_statistics', {})
+        print(f"📄 Total Chunks: {general.get('total_chunks', 0):,}")
+        print(f"📁 Total Files: {general.get('total_files', 0):,}")
         
         # Token statistics
-        token_stats = stats.get('token_statistics', {})
+        token_stats = general.get('token_statistics', {})
         if token_stats:
             print(f"\n🔤 TOKEN STATISTICS:")
-            print(f"   Mean: {token_stats.get('mean', 0)} tokens")
-            print(f"   Median: {token_stats.get('median', 0)} tokens")
             print(f"   Min: {token_stats.get('min', 0)} tokens")
             print(f"   Max: {token_stats.get('max', 0)} tokens")
+            print(f"   Mean: {token_stats.get('mean', 0):.1f} tokens")
+            print(f"   Median: {token_stats.get('median', 0)} tokens")
             print(f"   P80: {token_stats.get('percentiles', {}).get('p80', 0)} tokens")
             print(f"   P95: {token_stats.get('percentiles', {}).get('p95', 0)} tokens")
         
         # Character statistics
-        char_stats = stats.get('character_statistics', {})
+        char_stats = general.get('character_statistics', {})
         if char_stats:
             print(f"\n📝 CHARACTER STATISTICS:")
-            print(f"   Mean: {char_stats.get('mean', 0):.0f} characters")
-            print(f"   Median: {char_stats.get('median', 0):.0f} characters")
             print(f"   Min: {char_stats.get('min', 0)} characters")
             print(f"   Max: {char_stats.get('max', 0)} characters")
+            print(f"   Mean: {char_stats.get('mean', 0):.1f} characters")
+            print(f"   Median: {char_stats.get('median', 0)} characters")
             print(f"   P80: {char_stats.get('percentiles', {}).get('p80', 0)} characters")
             print(f"   P95: {char_stats.get('percentiles', {}).get('p95', 0)} characters")
             
@@ -427,6 +643,36 @@ class OpenSearchChunkAnalyzer:
             if token_stats and token_stats.get('mean', 0) > 0:
                 ratio = char_stats.get('mean', 0) / token_stats.get('mean', 1)
                 print(f"   Chars/Token Ratio: {ratio:.2f} (expected: ~4.0)")
+        
+        # S3 breakdown
+        s3_breakdown = stats.get('s3_breakdown', {})
+        if s3_breakdown:
+            print(f"\n🗂️  S3 BREAKDOWN:")
+            for bucket, data in list(s3_breakdown.items())[:5]:  # Top 5 buckets
+                print(f"   📦 {bucket}:")
+                print(f"      Chunks: {data.get('chunk_count', 0):,}")
+                print(f"      Files: {data.get('file_count', 0):,}")
+                bucket_tokens = data.get('token_statistics', {})
+                if bucket_tokens:
+                    print(f"      Avg Tokens: {bucket_tokens.get('mean', 0):.1f}")
+                    print(f"      P80 Tokens: {bucket_tokens.get('percentiles', {}).get('p80', 0)}")
+        
+        # Top folders
+        folder_breakdown = stats.get('folder_breakdown', {})
+        if folder_breakdown:
+            print(f"\n📂 TOP FOLDERS BY CHUNK COUNT:")
+            sorted_folders = sorted(folder_breakdown.items(), 
+                                  key=lambda x: x[1].get('chunk_count', 0), 
+                                  reverse=True)[:5]
+            
+            for folder, data in sorted_folders:
+                folder_display = folder if len(folder) <= 50 else f"...{folder[-47:]}"
+                print(f"   📁 {folder_display}")
+                print(f"      Chunks: {data.get('chunk_count', 0):,}")
+                print(f"      Files: {data.get('file_count', 0):,}")
+                folder_tokens = data.get('token_statistics', {})
+                if folder_tokens:
+                    print(f"      Avg Tokens: {folder_tokens.get('mean', 0):.1f}")
         
         # Configuration vs Reality
         current_chunk_size = self.config.get('rag_system', {}).get('chunking', {}).get('chunk_size', 1000)
@@ -463,12 +709,13 @@ class OpenSearchChunkAnalyzer:
                     print(f"     • {file_name}: {len(tokens_list)} chunks")
         
         # Images
-        if stats.get('chunks_with_images', 0) > 0:
+        general = stats.get('general_statistics', {})
+        if general and general.get('chunks_with_images', 0) > 0:
             print(f"\n🖼️  MULTIMODAL CONTENT:")
-            print(f"   Chunks with Images: {stats.get('chunks_with_images', 0)} "
-                  f"({stats.get('image_percentage', 0)}%)")
+            print(f"   Chunks with Images: {general.get('chunks_with_images', 0)} "
+                  f"({general.get('image_percentage', 0)}%)")
         
-        print("\n" + "=" * 60)
+        print("\n" + "=" * 70)
 
 
 def main():
