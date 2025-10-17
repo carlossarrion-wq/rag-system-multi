@@ -67,7 +67,7 @@ Este proyecto implementa un sistema RAG (Retrieval-Augmented Generation) multi-a
 │  ┌─────────────┐    ┌──────────────┐    ┌─────────────────┐    │
 │  │    EC2      │    │   Bedrock    │    │   OpenSearch    │    │
 │  │             │    │              │    │                 │    │
-│  │ RAG System  │◀──▶│ Claude Sonnet│    │ Vector Store    │    │
+│  │ RAG System  │◀──▶│ Claude Haiku │    │ Vector Store    │    │
 │  │ - Chat      │    │     +        │    | - gadea index   │    │
 │  │ - Ingestion │    │ Titan Embed  │    │ - pds index     │    │
 │  │ - Reasoning │    │ Multimodal   │    │ - Hybrid Search │    │
