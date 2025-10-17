@@ -22,9 +22,9 @@ Este proyecto implementa un sistema RAG (Retrieval-Augmented Generation) multi-a
 ## Modelo de Razonamiento
 
 ```
-┌─────────────────┐    ┌──────────────────┐    ┌─────────────────┐
+┌─────────────────┐    ┌──────────────────┐    ┌───────────────-──┐
 │   User Query    │───▶│ Reasoning Agent  │───▶│ Tool Orchestrator│
-└─────────────────┘    └──────────────────┘    └─────────────────┘
+└─────────────────┘    └──────────────────┘    └────────────────-─┘
                               │                          │
                               ▼                          ▼
                     ┌──────────────────┐    ┌─────────────────────┐
@@ -39,8 +39,8 @@ Este proyecto implementa un sistema RAG (Retrieval-Augmented Generation) multi-a
 │   LLM Client    │◀───│ Result Fusion    │◀───│   Retrievers    │
 │ (Claude 3 Haiku)│    │ (RRF Algorithm)  │    │ - Hybrid Search │
 └─────────────────┘    └──────────────────┘    │ - Semantic      │
-         │                                      │ - Metadata      │
-         ▼                                      │ - Graph         │
+         │                                     │ - Metadata      │
+         ▼                                     │ - Graph         │
 ┌─────────────────┐                            └─────────────────┘
 │ Final Response  │
 │ + Confidence    │
